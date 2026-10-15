@@ -197,6 +197,10 @@ gst_sun4i_ximagesink_start (GstBaseSink *bsink)
   if (!sun4i_drm_find_resources (self))
     goto fail_drm;
 
+  /* Events for our own window (created in set_caps) or an embedder's. */
+  if (!sun4i_x11_start_event_thread (self))
+    goto fail_drm;
+
   return TRUE;
 
 fail_drm:
@@ -253,7 +257,6 @@ gst_sun4i_ximagesink_set_caps (GstBaseSink *bsink, GstCaps *caps)
             GST_VIDEO_INFO_WIDTH (&self->vinfo),
             GST_VIDEO_INFO_HEIGHT (&self->vinfo)))
       return FALSE;
-    sun4i_x11_start_event_thread (self);
   }
 
   /*
@@ -433,6 +436,7 @@ gst_sun4i_ximagesink_finalize (GObject *object)
   g_free (self->display_name);
   g_mutex_clear (&self->win_lock);
   g_mutex_clear (&self->render_lock);
+  g_mutex_clear (&self->x_lock);
   gst_clear_buffer (&self->last_buffer);
 
   G_OBJECT_CLASS (gst_sun4i_ximagesink_parent_class)->finalize (object);
@@ -457,6 +461,7 @@ gst_sun4i_ximagesink_init (GstSun4iXImageSink *self)
   self->plane_visible = FALSE;
   g_mutex_init (&self->win_lock);
   g_mutex_init (&self->render_lock);
+  g_mutex_init (&self->x_lock);
 }
 
 static void

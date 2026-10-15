@@ -26,8 +26,26 @@ GST_DEBUG_CATEGORY_EXTERN (sun4i_ximagesink_debug);
 /* Quark for caching fb_id on GstMemory */
 static GQuark fb_id_quark;
 
+/*
+ * The decoder's buffers (and the FBs cached on their memory) can outlive
+ * stop(): the fd is closed only when the sink and every cached FB are done.
+ */
+typedef struct _Sun4iDrmDev {
+  gint ref;
+  int fd;
+} Sun4iDrmDev;
+
+static void
+drm_dev_unref (Sun4iDrmDev *dev)
+{
+  if (g_atomic_int_dec_and_test (&dev->ref)) {
+    close (dev->fd);
+    g_free (dev);
+  }
+}
+
 typedef struct {
-  int drm_fd;
+  Sun4iDrmDev *dev;
   guint32 fb_id;
   guint32 gem_handle;
 } CachedFB;
@@ -37,11 +55,12 @@ cached_fb_destroy (gpointer data)
 {
   CachedFB *fb = data;
   if (fb->fb_id)
-    drmModeRmFB (fb->drm_fd, fb->fb_id);
+    drmModeRmFB (fb->dev->fd, fb->fb_id);
   if (fb->gem_handle) {
     struct drm_gem_close gem_close = { .handle = fb->gem_handle };
-    ioctl (fb->drm_fd, DRM_IOCTL_GEM_CLOSE, &gem_close);
+    ioctl (fb->dev->fd, DRM_IOCTL_GEM_CLOSE, &gem_close);
   }
+  drm_dev_unref (fb->dev);
   g_free (fb);
 }
 
@@ -113,6 +132,10 @@ sun4i_drm_open (GstSun4iXImageSink *self)
     GST_DEBUG_OBJECT (self, "AddFB2 with modifiers supported");
   }
 
+  self->drm_dev = g_new0 (Sun4iDrmDev, 1);
+  self->drm_dev->ref = 1;
+  self->drm_dev->fd = self->drm_fd;
+
   GST_INFO_OBJECT (self, "DRM device opened: fd=%d, modifiers=%s",
       self->drm_fd, self->has_modifiers ? "yes" : "no");
   return TRUE;
@@ -126,10 +149,11 @@ fail:
 void
 sun4i_drm_close (GstSun4iXImageSink *self)
 {
-  if (self->drm_fd >= 0) {
-    close (self->drm_fd);
-    self->drm_fd = -1;
+  if (self->drm_dev) {
+    drm_dev_unref (self->drm_dev);
+    self->drm_dev = NULL;
   }
+  self->drm_fd = -1;
 }
 
 /* --- Find Resources --- */
@@ -391,7 +415,7 @@ sun4i_drm_import_dmabuf (GstSun4iXImageSink *self, GstBuffer *buf)
 
   /* Check cache */
   cached = gst_mini_object_get_qdata (GST_MINI_OBJECT (mem), fb_id_quark);
-  if (cached && cached->drm_fd == self->drm_fd) {
+  if (cached && cached->dev == self->drm_dev) {
     return cached->fb_id;
   }
 
@@ -470,7 +494,8 @@ sun4i_drm_import_dmabuf (GstSun4iXImageSink *self, GstBuffer *buf)
 
   /* Cache on GstMemory for reuse */
   cached = g_new0 (CachedFB, 1);
-  cached->drm_fd = self->drm_fd;
+  cached->dev = self->drm_dev;
+  g_atomic_int_inc (&self->drm_dev->ref);
   cached->fb_id = fb_id;
   cached->gem_handle = gem_handle;
   gst_mini_object_set_qdata (GST_MINI_OBJECT (mem), fb_id_quark,

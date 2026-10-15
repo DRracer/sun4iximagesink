@@ -52,16 +52,25 @@ sun4i_x11_close (GstSun4iXImageSink *self)
   }
 
   if (self->xdisplay) {
+    g_mutex_lock (&self->x_lock);
     if (self->xwindow && !self->xwindow_external) {
       XDestroyWindow (self->xdisplay, self->xwindow);
     }
     self->xwindow = 0;
     XCloseDisplay (self->xdisplay);
     self->xdisplay = NULL;
+    g_mutex_unlock (&self->x_lock);
   }
 
   self->xwindow_external = FALSE;
 }
+
+/*
+ * Xlib is not thread-safe without XInitThreads(), which a plugin cannot call
+ * early enough. Every use of self->xdisplay after start() therefore holds
+ * x_lock (event thread, window creation in set_caps, set_window_handle).
+ * Rendering never touches Xlib: it reads the geometry cached under win_lock.
+ */
 
 /* --- Window creation --- */
 
@@ -75,6 +84,7 @@ sun4i_x11_create_window (GstSun4iXImageSink *self, gint width, gint height)
   if (!self->xdisplay)
     return FALSE;
 
+  g_mutex_lock (&self->x_lock);
   root = DefaultRootWindow (self->xdisplay);
 
   attr.background_pixel = BlackPixel (self->xdisplay,
@@ -88,6 +98,7 @@ sun4i_x11_create_window (GstSun4iXImageSink *self, gint width, gint height)
       CWBackPixel | CWEventMask, &attr);
 
   if (!self->xwindow) {
+    g_mutex_unlock (&self->x_lock);
     GST_ERROR_OBJECT (self, "Failed to create X11 window");
     return FALSE;
   }
@@ -95,12 +106,14 @@ sun4i_x11_create_window (GstSun4iXImageSink *self, gint width, gint height)
   /* Set window title */
   XStoreName (self->xdisplay, self->xwindow, "sun4iximagesink");
 
-  /* Handle WM_DELETE_WINDOW to send EOS instead of crashing */
+  /* Handle WM_DELETE_WINDOW ourselves (see the event thread) */
   wm_delete = XInternAtom (self->xdisplay, "WM_DELETE_WINDOW", False);
   XSetWMProtocols (self->xdisplay, self->xwindow, &wm_delete, 1);
 
   XMapWindow (self->xdisplay, self->xwindow);
   XSync (self->xdisplay, False);
+  self->xwindow_external = FALSE;
+  g_mutex_unlock (&self->x_lock);
 
   /* Initialize cached geometry */
   g_mutex_lock (&self->win_lock);
@@ -111,12 +124,36 @@ sun4i_x11_create_window (GstSun4iXImageSink *self, gint width, gint height)
   self->win_visible = TRUE;
   g_mutex_unlock (&self->win_lock);
 
-  self->xwindow_external = FALSE;
-
   GST_INFO_OBJECT (self, "Created X11 window 0x%lx (%dx%d)",
       self->xwindow, width, height);
 
   return TRUE;
+}
+
+/* Called with x_lock held: cache the window's absolute geometry. */
+static void
+update_geometry (GstSun4iXImageSink *self)
+{
+  XWindowAttributes wattr;
+  Window child;
+  gint abs_x, abs_y;
+
+  if (!self->xwindow ||
+      !XGetWindowAttributes (self->xdisplay, self->xwindow, &wattr))
+    return;
+  XTranslateCoordinates (self->xdisplay, self->xwindow,
+      DefaultRootWindow (self->xdisplay), 0, 0, &abs_x, &abs_y, &child);
+
+  g_mutex_lock (&self->win_lock);
+  self->win_x = abs_x;
+  self->win_y = abs_y;
+  self->win_w = wattr.width;
+  self->win_h = wattr.height;
+  self->win_visible = (wattr.map_state == IsViewable);
+  g_mutex_unlock (&self->win_lock);
+
+  GST_LOG_OBJECT (self, "geometry: abs=%d,%d size=%dx%d", abs_x, abs_y,
+      wattr.width, wattr.height);
 }
 
 void
@@ -124,40 +161,29 @@ sun4i_x11_set_window_handle (GstSun4iXImageSink *self, guintptr xid)
 {
   GST_DEBUG_OBJECT (self, "Using external window 0x%lx", (gulong) xid);
 
-  /* If we already created our own window, destroy it */
-  if (self->xwindow && !self->xwindow_external && self->xdisplay) {
-    XDestroyWindow (self->xdisplay, self->xwindow);
+  if (!self->xdisplay) {
+    /* Not started yet: picked up by the event thread setup in start(). */
+    self->xwindow = (Window) xid;
+    self->xwindow_external = xid != 0;
+    return;
   }
 
-  self->xwindow = (Window) xid;
-  self->xwindow_external = TRUE;
+  g_mutex_lock (&self->x_lock);
+  /* If we already created our own window, destroy it */
+  if (self->xwindow && !self->xwindow_external)
+    XDestroyWindow (self->xdisplay, self->xwindow);
 
-  /* Select events on external window */
-  if (self->xdisplay && self->xwindow) {
+  self->xwindow = (Window) xid;
+  self->xwindow_external = xid != 0;
+
+  /* Select events on the external window; geometry from now on */
+  if (self->xwindow) {
     XSelectInput (self->xdisplay, self->xwindow,
         StructureNotifyMask | VisibilityChangeMask | ExposureMask);
     XSync (self->xdisplay, False);
-
-    /* Get initial geometry */
-    {
-      XWindowAttributes wattr;
-      Window child;
-      gint abs_x, abs_y;
-
-      if (XGetWindowAttributes (self->xdisplay, self->xwindow, &wattr)) {
-        XTranslateCoordinates (self->xdisplay, self->xwindow,
-            DefaultRootWindow (self->xdisplay), 0, 0, &abs_x, &abs_y, &child);
-
-        g_mutex_lock (&self->win_lock);
-        self->win_x = abs_x;
-        self->win_y = abs_y;
-        self->win_w = wattr.width;
-        self->win_h = wattr.height;
-        self->win_visible = (wattr.map_state == IsViewable);
-        g_mutex_unlock (&self->win_lock);
-      }
-    }
+    update_geometry (self);
   }
+  g_mutex_unlock (&self->x_lock);
 }
 
 /* --- Event thread --- */
@@ -204,114 +230,135 @@ hide_plane (GstSun4iXImageSink *self)
   g_mutex_unlock (&self->render_lock);
 }
 
+enum
+{
+  ACTION_NONE,
+  ACTION_RENDER,              /* geometry/visibility changed: re-show frame */
+  ACTION_HIDE,
+  ACTION_CLOSED,
+};
+
+/* Called with x_lock held. */
+static int
+handle_event (GstSun4iXImageSink *self, XEvent *xev, Atom wm_delete)
+{
+  switch (xev->type) {
+    case ConfigureNotify:
+      update_geometry (self);
+      return ACTION_RENDER;
+
+    case VisibilityNotify:{
+      gboolean visible = (xev->xvisibility.state != VisibilityFullyObscured);
+
+      g_mutex_lock (&self->win_lock);
+      self->win_visible = visible;
+      g_mutex_unlock (&self->win_lock);
+      return visible ? ACTION_RENDER : ACTION_HIDE;
+    }
+
+    case UnmapNotify:
+      g_mutex_lock (&self->win_lock);
+      self->win_visible = FALSE;
+      g_mutex_unlock (&self->win_lock);
+      return ACTION_HIDE;
+
+    case MapNotify:
+      update_geometry (self);
+      return ACTION_RENDER;
+
+    case Expose:
+      return ACTION_RENDER;
+
+    case DestroyNotify:
+      /* An embedding application destroyed its window. */
+      if (xev->xdestroywindow.window == self->xwindow) {
+        self->xwindow = 0;
+        g_mutex_lock (&self->win_lock);
+        self->win_visible = FALSE;
+        g_mutex_unlock (&self->win_lock);
+        return ACTION_HIDE;
+      }
+      return ACTION_NONE;
+
+    case ClientMessage:
+      /* Only our own window carries our WM_DELETE_WINDOW protocol. */
+      if (!self->xwindow_external &&
+          (Atom) xev->xclient.data.l[0] == wm_delete) {
+        XUnmapWindow (self->xdisplay, self->xwindow);
+        XFlush (self->xdisplay);
+        return ACTION_CLOSED;
+      }
+      return ACTION_NONE;
+
+    default:
+      return ACTION_NONE;
+  }
+}
+
 static gpointer
 event_thread_func (gpointer data)
 {
   GstSun4iXImageSink *self = GST_SUN4I_XIMAGESINK (data);
-  Atom wm_delete = XInternAtom (self->xdisplay, "WM_DELETE_WINDOW", False);
+  Atom wm_delete;
+
+  g_mutex_lock (&self->x_lock);
+  wm_delete = XInternAtom (self->xdisplay, "WM_DELETE_WINDOW", False);
+  g_mutex_unlock (&self->x_lock);
 
   GST_DEBUG_OBJECT (self, "Event thread started");
 
   while (self->event_thread_run) {
-    /* Poll for X events — non-blocking with short sleep */
+    gboolean render = FALSE, hide = FALSE, closed = FALSE;
+
+    g_mutex_lock (&self->x_lock);
     while (XPending (self->xdisplay) > 0) {
       XEvent xev;
+
       XNextEvent (self->xdisplay, &xev);
-
-      switch (xev.type) {
-        case ConfigureNotify: {
-          XConfigureEvent *cev = &xev.xconfigure;
-          Window child;
-          gint abs_x, abs_y;
-
-          /* Get absolute screen coordinates */
-          XTranslateCoordinates (self->xdisplay, self->xwindow,
-              DefaultRootWindow (self->xdisplay), 0, 0,
-              &abs_x, &abs_y, &child);
-
-          g_mutex_lock (&self->win_lock);
-          self->win_x = abs_x;
-          self->win_y = abs_y;
-          self->win_w = cev->width;
-          self->win_h = cev->height;
-          g_mutex_unlock (&self->win_lock);
-
-          GST_LOG_OBJECT (self, "ConfigureNotify: abs=%d,%d size=%dx%d",
-              abs_x, abs_y, cev->width, cev->height);
+      switch (handle_event (self, &xev, wm_delete)) {
+        case ACTION_RENDER:
+          render = TRUE;
           break;
-        }
-
-        case VisibilityNotify: {
-          gboolean visible =
-              (xev.xvisibility.state != VisibilityFullyObscured);
-
-          g_mutex_lock (&self->win_lock);
-          self->win_visible = visible;
-          g_mutex_unlock (&self->win_lock);
-
-          if (!visible)
-            hide_plane (self);
-
-          GST_LOG_OBJECT (self, "VisibilityNotify: %s",
-              visible ? "visible" : "obscured");
+        case ACTION_HIDE:
+          hide = TRUE;
+          render = FALSE;
           break;
-        }
-
-        case UnmapNotify:
-          g_mutex_lock (&self->win_lock);
-          self->win_visible = FALSE;
-          g_mutex_unlock (&self->win_lock);
-          hide_plane (self);
-          GST_LOG_OBJECT (self, "UnmapNotify: hiding plane");
+        case ACTION_CLOSED:
+          closed = TRUE;
           break;
-
-        case MapNotify:
-          g_mutex_lock (&self->win_lock);
-          self->win_visible = TRUE;
-          g_mutex_unlock (&self->win_lock);
-          GST_LOG_OBJECT (self, "MapNotify: window mapped");
-          break;
-
-        case Expose:
-          /* Trigger redraw of last frame via GstVideoOverlay::expose */
-          if (self->last_buffer) {
-            GstVideoOverlay *overlay = GST_VIDEO_OVERLAY (self);
-            gst_video_overlay_expose (overlay);
-          }
-          break;
-
-        case ClientMessage:
-          if ((Atom) xev.xclient.data.l[0] == wm_delete) {
-            /* Like xvimagesink: stop showing frames and fail the pipeline. */
-            GST_DEBUG_OBJECT (self, "WM_DELETE_WINDOW received");
-            g_mutex_lock (&self->render_lock);
-            self->window_closed = TRUE;
-            sun4i_drm_hide_plane (self);
-            g_mutex_unlock (&self->render_lock);
-            XUnmapWindow (self->xdisplay, self->xwindow);
-            XFlush (self->xdisplay);
-            GST_ELEMENT_ERROR (self, RESOURCE, NOT_FOUND,
-                ("Output window was closed"), (NULL));
-          }
-          break;
-
         default:
           break;
       }
     }
 
-    /* Also periodically check for minimize via _NET_WM_STATE_HIDDEN,
-     * since some WMs don't send VisibilityNotify for minimize */
-    if (self->xwindow) {
-      gboolean hidden = check_window_hidden (self->xdisplay, self->xwindow);
+    /* Also check for minimize via _NET_WM_STATE_HIDDEN, since some WMs
+     * don't send VisibilityNotify for minimize */
+    if (self->xwindow && check_window_hidden (self->xdisplay, self->xwindow)) {
       g_mutex_lock (&self->win_lock);
-      if (hidden && self->win_visible) {
+      if (self->win_visible) {
         self->win_visible = FALSE;
-        g_mutex_unlock (&self->win_lock);
-        hide_plane (self);
-      } else {
-        g_mutex_unlock (&self->win_lock);
+        hide = TRUE;
+        render = FALSE;
       }
+      g_mutex_unlock (&self->win_lock);
+    }
+    g_mutex_unlock (&self->x_lock);
+
+    /* Rendering takes render_lock only, never x_lock. */
+    if (closed) {
+      /* Like xvimagesink: stop showing frames and fail the pipeline. */
+      GST_DEBUG_OBJECT (self, "WM_DELETE_WINDOW received");
+      g_mutex_lock (&self->render_lock);
+      self->window_closed = TRUE;
+      sun4i_drm_hide_plane (self);
+      g_mutex_unlock (&self->render_lock);
+      GST_ELEMENT_ERROR (self, RESOURCE, NOT_FOUND,
+          ("Output window was closed"), (NULL));
+    } else if (hide) {
+      hide_plane (self);
+    } else if (render) {
+      /* Follow moves/resizes also while paused (no new frames). */
+      gst_video_overlay_expose (GST_VIDEO_OVERLAY (self));
     }
 
     g_usleep (10000); /* 10ms poll interval */
@@ -326,6 +373,10 @@ sun4i_x11_start_event_thread (GstSun4iXImageSink *self)
 {
   if (self->event_thread)
     return TRUE;
+
+  /* A window handle set before start(): select its events now. */
+  if (self->xwindow && self->xwindow_external)
+    sun4i_x11_set_window_handle (self, self->xwindow);
 
   self->event_thread_run = TRUE;
   self->event_thread = g_thread_new ("sun4i-x11-events", event_thread_func,

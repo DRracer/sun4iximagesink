@@ -40,6 +40,7 @@ struct _GstSun4iXImageSink
 
   /* --- DRM state --- */
   int drm_fd;
+  struct _Sun4iDrmDev *drm_dev;  /* refcounted owner of drm_fd (FB cache) */
   guint32 drm_crtc_id;
   guint32 drm_plane_id;
   guint32 drm_connector_id;
@@ -57,6 +58,7 @@ struct _GstSun4iXImageSink
 
   /* cached window geometry from event thread */
   GMutex win_lock;
+  GMutex x_lock;            /* serialises all Xlib use after start() */
   gint win_x, win_y, win_w, win_h;
   gboolean win_visible;
   gboolean window_closed;   /* user closed our window (WM_DELETE_WINDOW) */
