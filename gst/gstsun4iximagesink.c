@@ -185,6 +185,8 @@ gst_sun4i_ximagesink_start (GstBaseSink *bsink)
 
   GST_DEBUG_OBJECT (self, "start");
 
+  self->window_closed = FALSE;
+
   /* X first: the DRM fd is authenticated through the X server. */
   if (!sun4i_x11_open (self))
     return FALSE;
@@ -285,6 +287,9 @@ gst_sun4i_ximagesink_render_locked (GstSun4iXImageSink *self, GstBuffer *buf)
   gint lb_x, lb_y, lb_w, lb_h;
   gint dst_x, dst_y, dst_w, dst_h;
   gint src_x, src_y, src_w, src_h;
+
+  if (self->window_closed)
+    return GST_FLOW_ERROR;
 
   /* 1. Get cached window geometry */
   sun4i_x11_get_window_rect (self, &win_x, &win_y, &win_w, &win_h, &visible);
@@ -447,6 +452,7 @@ gst_sun4i_ximagesink_init (GstSun4iXImageSink *self)
   self->event_thread = NULL;
   self->event_thread_run = FALSE;
   self->last_buffer = NULL;
+  self->window_closed = FALSE;
   self->have_render_rect = FALSE;
   self->plane_visible = FALSE;
   g_mutex_init (&self->win_lock);

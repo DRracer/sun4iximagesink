@@ -195,6 +195,15 @@ check_window_hidden (Display *dpy, Window win)
   return is_hidden;
 }
 
+/* The streaming thread may be calling SETPLANE: serialise with rendering. */
+static void
+hide_plane (GstSun4iXImageSink *self)
+{
+  g_mutex_lock (&self->render_lock);
+  sun4i_drm_hide_plane (self);
+  g_mutex_unlock (&self->render_lock);
+}
+
 static gpointer
 event_thread_func (gpointer data)
 {
@@ -241,7 +250,7 @@ event_thread_func (gpointer data)
           g_mutex_unlock (&self->win_lock);
 
           if (!visible)
-            sun4i_drm_hide_plane (self);
+            hide_plane (self);
 
           GST_LOG_OBJECT (self, "VisibilityNotify: %s",
               visible ? "visible" : "obscured");
@@ -252,7 +261,7 @@ event_thread_func (gpointer data)
           g_mutex_lock (&self->win_lock);
           self->win_visible = FALSE;
           g_mutex_unlock (&self->win_lock);
-          sun4i_drm_hide_plane (self);
+          hide_plane (self);
           GST_LOG_OBJECT (self, "UnmapNotify: hiding plane");
           break;
 
@@ -273,8 +282,16 @@ event_thread_func (gpointer data)
 
         case ClientMessage:
           if ((Atom) xev.xclient.data.l[0] == wm_delete) {
-            GST_DEBUG_OBJECT (self, "WM_DELETE_WINDOW received, sending EOS");
-            gst_element_send_event (GST_ELEMENT (self), gst_event_new_eos ());
+            /* Like xvimagesink: stop showing frames and fail the pipeline. */
+            GST_DEBUG_OBJECT (self, "WM_DELETE_WINDOW received");
+            g_mutex_lock (&self->render_lock);
+            self->window_closed = TRUE;
+            sun4i_drm_hide_plane (self);
+            g_mutex_unlock (&self->render_lock);
+            XUnmapWindow (self->xdisplay, self->xwindow);
+            XFlush (self->xdisplay);
+            GST_ELEMENT_ERROR (self, RESOURCE, NOT_FOUND,
+                ("Output window was closed"), (NULL));
           }
           break;
 
@@ -291,7 +308,7 @@ event_thread_func (gpointer data)
       if (hidden && self->win_visible) {
         self->win_visible = FALSE;
         g_mutex_unlock (&self->win_lock);
-        sun4i_drm_hide_plane (self);
+        hide_plane (self);
       } else {
         g_mutex_unlock (&self->win_lock);
       }

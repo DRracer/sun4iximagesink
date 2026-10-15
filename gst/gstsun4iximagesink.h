@@ -59,6 +59,7 @@ struct _GstSun4iXImageSink
   GMutex win_lock;
   gint win_x, win_y, win_w, win_h;
   gboolean win_visible;
+  gboolean window_closed;   /* user closed our window (WM_DELETE_WINDOW) */
 
   /* --- Caps / video info --- */
   GstVideoInfo vinfo;
