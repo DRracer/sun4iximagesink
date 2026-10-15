@@ -183,19 +183,22 @@ gst_sun4i_ximagesink_start (GstBaseSink *bsink)
 
   GST_DEBUG_OBJECT (self, "start");
 
-  if (!sun4i_drm_open (self))
+  /* X first: the DRM fd is authenticated through the X server. */
+  if (!sun4i_x11_open (self))
     return FALSE;
 
-  if (!sun4i_drm_find_resources (self))
-    goto fail_drm;
+  if (!sun4i_drm_open (self))
+    goto fail_x11;
 
-  if (!sun4i_x11_open (self))
+  if (!sun4i_drm_find_resources (self))
     goto fail_drm;
 
   return TRUE;
 
 fail_drm:
   sun4i_drm_close (self);
+fail_x11:
+  sun4i_x11_close (self);
   return FALSE;
 }
 

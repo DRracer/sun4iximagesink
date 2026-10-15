@@ -7,6 +7,7 @@
  */
 
 #include <fcntl.h>
+#include <stdlib.h>
 #include <unistd.h>
 #include <string.h>
 #include <errno.h>
@@ -14,6 +15,8 @@
 
 #include <drm_fourcc.h>
 #include <gst/allocators/gstdmabuf.h>
+#include <X11/Xlib-xcb.h>
+#include <xcb/dri2.h>
 
 #include "gstsun4idrm.h"
 
@@ -58,6 +61,30 @@ sun4i_drm_open (GstSun4iXImageSink *self)
     return FALSE;
   }
 
+  /*
+   * Xorg holds DRM master; the kernel lets an authenticated client show its
+   * own framebuffers on designated overlay planes. Authenticate via DRI2.
+   */
+  {
+    xcb_connection_t *xcb = XGetXCBConnection (self->xdisplay);
+    xcb_window_t root = DefaultRootWindow (self->xdisplay);
+    xcb_dri2_authenticate_reply_t *auth;
+    drm_magic_t magic;
+
+    if (drmGetMagic (self->drm_fd, &magic) != 0) {
+      GST_ERROR_OBJECT (self, "drmGetMagic failed: %s", g_strerror (errno));
+      goto fail;
+    }
+    auth = xcb_dri2_authenticate_reply (xcb,
+        xcb_dri2_authenticate (xcb, root, magic), NULL);
+    if (!auth || !auth->authenticated) {
+      GST_ERROR_OBJECT (self, "X server refused DRI2 authentication");
+      free (auth);
+      goto fail;
+    }
+    free (auth);
+  }
+
   /* Enable universal planes so we can see overlays */
   if (drmSetClientCap (self->drm_fd, DRM_CLIENT_CAP_UNIVERSAL_PLANES, 1) != 0) {
     GST_WARNING_OBJECT (self, "DRM_CLIENT_CAP_UNIVERSAL_PLANES not supported");
@@ -89,6 +116,11 @@ sun4i_drm_open (GstSun4iXImageSink *self)
   GST_INFO_OBJECT (self, "DRM device opened: fd=%d, modifiers=%s",
       self->drm_fd, self->has_modifiers ? "yes" : "no");
   return TRUE;
+
+fail:
+  close (self->drm_fd);
+  self->drm_fd = -1;
+  return FALSE;
 }
 
 void
