@@ -251,6 +251,10 @@ gst_sun4i_ximagesink_set_caps (GstBaseSink *bsink, GstCaps *caps)
       GST_VIDEO_INFO_HEIGHT (&self->vinfo),
       self->drm_fourcc, self->drm_modifier);
 
+  /* Give an embedding application the chance to provide its window. */
+  if (!self->xwindow)
+    gst_video_overlay_prepare_window_handle (GST_VIDEO_OVERLAY (self));
+
   /* Create or resize the X11 window */
   if (!self->xwindow_external && !self->xwindow) {
     if (!sun4i_x11_create_window (self,

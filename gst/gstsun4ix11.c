@@ -130,6 +130,21 @@ sun4i_x11_create_window (GstSun4iXImageSink *self, gint width, gint height)
   return TRUE;
 }
 
+/*
+ * An embedder may destroy its window at any time, and Xlib's default error
+ * handler exits the process on BadWindow. Queries on the window therefore run
+ * with a temporary handler that records the error instead. The handler is
+ * process-global; it is installed only for the duration of the query.
+ */
+static gboolean x_error_seen;
+
+static int
+record_x_error (Display * dpy G_GNUC_UNUSED, XErrorEvent * ev G_GNUC_UNUSED)
+{
+  x_error_seen = TRUE;
+  return 0;
+}
+
 /* Called with x_lock held: cache the window's absolute geometry. */
 static void
 update_geometry (GstSun4iXImageSink *self)
@@ -137,12 +152,21 @@ update_geometry (GstSun4iXImageSink *self)
   XWindowAttributes wattr;
   Window child;
   gint abs_x, abs_y;
+  int (*old_handler) (Display *, XErrorEvent *);
+  gboolean ok;
 
-  if (!self->xwindow ||
-      !XGetWindowAttributes (self->xdisplay, self->xwindow, &wattr))
+  if (!self->xwindow)
     return;
-  XTranslateCoordinates (self->xdisplay, self->xwindow,
+
+  x_error_seen = FALSE;
+  old_handler = XSetErrorHandler (record_x_error);
+  ok = XGetWindowAttributes (self->xdisplay, self->xwindow, &wattr) &&
+      XTranslateCoordinates (self->xdisplay, self->xwindow,
       DefaultRootWindow (self->xdisplay), 0, 0, &abs_x, &abs_y, &child);
+  XSync (self->xdisplay, False);
+  XSetErrorHandler (old_handler);
+  if (!ok || x_error_seen)
+    return;
 
   g_mutex_lock (&self->win_lock);
   self->win_x = abs_x;
@@ -202,12 +226,21 @@ check_window_hidden (Display *dpy, Window win)
   Atom state_atom = XInternAtom (dpy, "_NET_WM_STATE", True);
   gboolean is_hidden = FALSE;
 
+  int (*old_handler) (Display *, XErrorEvent *);
+  int ret;
+
   if (hidden_atom == None || state_atom == None)
     return FALSE;
 
-  if (XGetWindowProperty (dpy, win, state_atom, 0, 1024, False,
-          XA_ATOM, &actual_type, &actual_format, &nitems, &bytes_after,
-          &data) == Success && data) {
+  /* The window may already be gone (see record_x_error). */
+  x_error_seen = FALSE;
+  old_handler = XSetErrorHandler (record_x_error);
+  ret = XGetWindowProperty (dpy, win, state_atom, 0, 1024, False,
+      XA_ATOM, &actual_type, &actual_format, &nitems, &bytes_after, &data);
+  XSync (dpy, False);
+  XSetErrorHandler (old_handler);
+
+  if (ret == Success && !x_error_seen && data) {
     Atom *atoms = (Atom *) data;
     for (unsigned long i = 0; i < nitems; i++) {
       if (atoms[i] == hidden_atom) {
@@ -215,8 +248,9 @@ check_window_hidden (Display *dpy, Window win)
         break;
       }
     }
-    XFree (data);
   }
+  if (data)
+    XFree (data);
 
   return is_hidden;
 }
@@ -308,7 +342,7 @@ event_thread_func (gpointer data)
   GST_DEBUG_OBJECT (self, "Event thread started");
 
   while (self->event_thread_run) {
-    gboolean render = FALSE, hide = FALSE, closed = FALSE;
+    gboolean changed = FALSE, closed = FALSE, visible;
 
     g_mutex_lock (&self->x_lock);
     while (XPending (self->xdisplay) > 0) {
@@ -317,11 +351,8 @@ event_thread_func (gpointer data)
       XNextEvent (self->xdisplay, &xev);
       switch (handle_event (self, &xev, wm_delete)) {
         case ACTION_RENDER:
-          render = TRUE;
-          break;
         case ACTION_HIDE:
-          hide = TRUE;
-          render = FALSE;
+          changed = TRUE;
           break;
         case ACTION_CLOSED:
           closed = TRUE;
@@ -337,12 +368,16 @@ event_thread_func (gpointer data)
       g_mutex_lock (&self->win_lock);
       if (self->win_visible) {
         self->win_visible = FALSE;
-        hide = TRUE;
-        render = FALSE;
+        changed = TRUE;
       }
       g_mutex_unlock (&self->win_lock);
     }
     g_mutex_unlock (&self->x_lock);
+
+    /* Act on the state after the whole batch (e.g. Unmap then Map). */
+    g_mutex_lock (&self->win_lock);
+    visible = self->win_visible;
+    g_mutex_unlock (&self->win_lock);
 
     /* Rendering takes render_lock only, never x_lock. */
     if (closed) {
@@ -354,9 +389,9 @@ event_thread_func (gpointer data)
       g_mutex_unlock (&self->render_lock);
       GST_ELEMENT_ERROR (self, RESOURCE, NOT_FOUND,
           ("Output window was closed"), (NULL));
-    } else if (hide) {
+    } else if (changed && !visible) {
       hide_plane (self);
-    } else if (render) {
+    } else if (changed) {
       /* Follow moves/resizes also while paused (no new frames). */
       gst_video_overlay_expose (GST_VIDEO_OVERLAY (self));
     }
