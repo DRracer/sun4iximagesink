@@ -41,9 +41,9 @@ static GstStaticPadTemplate sink_template = GST_STATIC_PAD_TEMPLATE ("sink",
     )
 );
 
-/* Forward declaration for show_frame (used by expose and event thread) */
+/* Renders @buf; called with render_lock held (show_frame and expose) */
 static GstFlowReturn
-gst_sun4i_ximagesink_show_frame (GstVideoSink *vsink, GstBuffer *buf);
+gst_sun4i_ximagesink_render_locked (GstSun4iXImageSink *self, GstBuffer *buf);
 
 /* --- GstVideoOverlay interface --- */
 
@@ -63,8 +63,10 @@ gst_sun4i_ximagesink_expose (GstVideoOverlay *overlay)
   GstSun4iXImageSink *self = GST_SUN4I_XIMAGESINK (overlay);
 
   GST_DEBUG_OBJECT (self, "expose");
+  g_mutex_lock (&self->render_lock);
   if (self->last_buffer)
-    gst_sun4i_ximagesink_show_frame (GST_VIDEO_SINK (self), self->last_buffer);
+    gst_sun4i_ximagesink_render_locked (self, self->last_buffer);
+  g_mutex_unlock (&self->render_lock);
 }
 
 static void
@@ -209,8 +211,11 @@ gst_sun4i_ximagesink_stop (GstBaseSink *bsink)
 
   GST_DEBUG_OBJECT (self, "stop");
 
+  /* The X event thread (expose) runs until sun4i_x11_close(). */
+  g_mutex_lock (&self->render_lock);
   sun4i_drm_hide_plane (self);
   gst_clear_buffer (&self->last_buffer);
+  g_mutex_unlock (&self->render_lock);
   sun4i_x11_close (self);
   sun4i_drm_close (self);
 
@@ -249,8 +254,10 @@ gst_sun4i_ximagesink_set_caps (GstBaseSink *bsink, GstCaps *caps)
     sun4i_x11_start_event_thread (self);
   }
 
-  /* Set the overlay plane zpos */
-  sun4i_drm_set_plane_zpos (self, self->drm_plane_id, self->zpos);
+  /*
+   * zpos is not settable by a non-master client (OBJ_SETPROPERTY stays
+   * master-only); sun4i overlay planes already sit above the primary.
+   */
 
   return TRUE;
 }
@@ -259,6 +266,18 @@ static GstFlowReturn
 gst_sun4i_ximagesink_show_frame (GstVideoSink *vsink, GstBuffer *buf)
 {
   GstSun4iXImageSink *self = GST_SUN4I_XIMAGESINK (vsink);
+  GstFlowReturn ret;
+
+  g_mutex_lock (&self->render_lock);
+  ret = gst_sun4i_ximagesink_render_locked (self, buf);
+  g_mutex_unlock (&self->render_lock);
+
+  return ret;
+}
+
+static GstFlowReturn
+gst_sun4i_ximagesink_render_locked (GstSun4iXImageSink *self, GstBuffer *buf)
+{
   gint win_x, win_y, win_w, win_h;
   gboolean visible;
   guint32 fb_id;
@@ -408,6 +427,7 @@ gst_sun4i_ximagesink_finalize (GObject *object)
 
   g_free (self->display_name);
   g_mutex_clear (&self->win_lock);
+  g_mutex_clear (&self->render_lock);
   gst_clear_buffer (&self->last_buffer);
 
   G_OBJECT_CLASS (gst_sun4i_ximagesink_parent_class)->finalize (object);
@@ -430,6 +450,7 @@ gst_sun4i_ximagesink_init (GstSun4iXImageSink *self)
   self->have_render_rect = FALSE;
   self->plane_visible = FALSE;
   g_mutex_init (&self->win_lock);
+  g_mutex_init (&self->render_lock);
 }
 
 static void

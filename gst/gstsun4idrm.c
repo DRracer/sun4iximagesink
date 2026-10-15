@@ -421,10 +421,16 @@ sun4i_drm_import_dmabuf (GstSun4iXImageSink *self, GstBuffer *buf)
   /* Get stride info from GstVideoMeta if available */
   GstVideoMeta *vmeta = gst_buffer_get_video_meta (buf);
   if (vmeta) {
-    pitches[0] = vmeta->stride[0];
-    pitches[1] = vmeta->stride[1];
-    offsets[0] = vmeta->offset[0];
-    offsets[1] = vmeta->offset[1];
+    const GstVideoFormatInfo *finfo = gst_video_format_get_info (vmeta->format);
+
+    for (guint i = 0; i < 2; i++) {
+      pitches[i] = vmeta->stride[i];
+      offsets[i] = vmeta->offset[i];
+      /* Tiled formats carry packed tile counts, DRM wants bytes per row. */
+      if (GST_VIDEO_FORMAT_INFO_IS_TILED (finfo))
+        pitches[i] = GST_VIDEO_TILE_X_TILES (vmeta->stride[i]) *
+            GST_VIDEO_FORMAT_INFO_TILE_STRIDE (finfo, i);
+    }
   } else {
     /* Fallback: assume tiled-aligned stride = ALIGN(width, 32) */
     guint aligned_w = GST_ROUND_UP_32 (video_w);

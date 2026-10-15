@@ -66,6 +66,9 @@ struct _GstSun4iXImageSink
   guint64 drm_modifier;
 
   /* --- Render state --- */
+  /* Serialises rendering between the streaming thread and expose (X event
+   * thread); protects last_buffer and the plane state. */
+  GMutex render_lock;
   GstBuffer *last_buffer;   /* stashed for expose redraw */
 
   /* --- GstVideoOverlay render rectangle --- */
