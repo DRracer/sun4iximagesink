@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+/* Copyright (C) 2026 D.R.racer <drracer@seznam.cz> */
 /*
  * gstsun4iximagesink.c — Zero-copy GStreamer video sink for Allwinner A20
  *
@@ -538,5 +540,5 @@ GST_PLUGIN_DEFINE (
     "0.1.0",
     "LGPL",
     "sun4iximagesink",
-    "https://github.com/nicknack70"
+    "https://github.com/DRracer/cubie"
 )

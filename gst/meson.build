@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: LGPL-2.1-or-later
 gst_dep = dependency('gstreamer-1.0', version : '>= 1.20')
 gst_base_dep = dependency('gstreamer-base-1.0')
 gst_video_dep = dependency('gstreamer-video-1.0')

@@ -1,3 +1,5 @@
+/* SPDX-License-Identifier: LGPL-2.1-or-later */
+/* Copyright (C) 2026 D.R.racer <drracer@seznam.cz> */
 /*
  * gstsun4idrm.h — DRM helper declarations for sun4iximagesink
  */
