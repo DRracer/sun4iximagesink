@@ -14,7 +14,13 @@ Needs:
   modifier: [`0002-v4l2codecs-map-sunxi-tiled-nv12-to-drm.patch`](https://github.com/DRracer/cubie/tree/main/userspace/gstreamer)
   (to be sent upstream).
 
-Build and install on the board:
+Install the package from the [releases](https://github.com/DRracer/sun4iximagesink/releases):
+
+```sh
+sudo apt install ./gstreamer1.0-sun4iximagesink_0.1.0_armhf.deb
+```
+
+Or build and install on the board:
 
 ```sh
 sudo apt install meson ninja-build libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
