@@ -1,0 +1,6 @@
+sun4iximagesink (0.1.0) unstable; urgency=medium
+
+  * First release: zero-copy video sink on a sun4i-drm overlay plane under
+    X11, GstVideoOverlay embedding.
+
+ -- D.R.racer <drracer@seznam.cz>  Tue, 15 Dec 2026 18:57:53 +0100

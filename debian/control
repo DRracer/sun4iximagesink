@@ -1,0 +1,33 @@
+Source: sun4iximagesink
+Section: libs
+Priority: optional
+Maintainer: D.R.racer <drracer@seznam.cz>
+Build-Depends: debhelper-compat (= 13),
+               meson,
+               pkgconf,
+               libgstreamer1.0-dev,
+               libgstreamer-plugins-base1.0-dev,
+               libdrm-dev,
+               libx11-dev,
+               libx11-xcb-dev,
+               libxcb-dri2-0-dev
+Standards-Version: 4.7.0
+Homepage: https://github.com/DRracer/sun4iximagesink
+Vcs-Git: https://github.com/DRracer/sun4iximagesink.git
+Vcs-Browser: https://github.com/DRracer/sun4iximagesink
+Rules-Requires-Root: no
+
+Package: gstreamer1.0-sun4iximagesink
+Architecture: armhf
+Multi-Arch: same
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Description: zero-copy GStreamer video sink for the Allwinner A10/A20 under X11
+ Shows hardware-decoded video on a display overlay plane while X is
+ running: the decoder's tiled NV12 buffers go to the plane as dma-bufs,
+ without a CPU copy. The plane follows the X window; an X window can also
+ be given through GstVideoOverlay.
+ .
+ Needs the kernel's opt-in overlay plane for video players
+ ("sun4i_backend.client_planes=0xa" on the kernel command line) and a
+ gst-plugins-bad with the sunxi tiled NV12 DRM modifier mapping; see
+ README.md.
